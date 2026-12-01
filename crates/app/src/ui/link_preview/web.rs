@@ -37,9 +37,10 @@ const MAX_READS: usize = 6;
 /// Kept pages and images older than this are read again after showing.
 const FRESH: Duration = Duration::from_secs(24 * 3600);
 /// An embed's width at most, with its bar and padding, and its large
-/// image's width inside that.
+/// image's box inside that.
 const MAX_WIDTH: f32 = 432.;
 const IMAGE_WIDTH: f32 = 400.;
+const IMAGE_HEIGHT: f32 = 300.;
 const THUMBNAIL: f32 = 80.;
 /// Images wider or taller than this are not decoded.
 const MAX_PIXELS_SIDE: u32 = 8192;
@@ -399,10 +400,19 @@ async fn image_bytes(reader: Reader, url: String) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Decodes an image and scales it down to `size` device pixels (its width,
-/// or for a square its shorter side). The GPU samples images without
-/// mipmaps, so one drawn much smaller than it is comes out jagged.
-fn scaled(bytes: &[u8], size: u32, square: bool) -> Result<Arc<RenderImage>, String> {
+/// How a page's image is scaled down in device pixels before upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Fit {
+    /// Fits within `(max_width, max_height)` keeping its aspect ratio.
+    Contain(u32, u32),
+    /// Covers a square of `side` device pixels (`ObjectFit::Cover`).
+    Square(u32),
+}
+
+/// Decodes an image and scales it down to `fit` in device pixels. The GPU
+/// samples images without mipmaps, so one drawn much smaller than it is
+/// comes out jagged.
+fn scaled(bytes: &[u8], fit: Fit) -> Result<Arc<RenderImage>, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
@@ -412,9 +422,13 @@ fn scaled(bytes: &[u8], size: u32, square: bool) -> Result<Arc<RenderImage>, Str
     reader.limits(limits);
     let image = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
     let (width, height) = image.dimensions();
-    let side = if square { width.min(height) } else { width };
-    let image = if side > size {
-        let ratio = size as f64 / side as f64;
+    let ratio = match fit {
+        Fit::Contain(max_w, max_h) => {
+            (max_w as f64 / width as f64).min(max_h as f64 / height as f64)
+        }
+        Fit::Square(side) => side as f64 / width.min(height) as f64,
+    };
+    let image = if ratio < 1.0 {
         let to = |n: u32| ((n as f64 * ratio).round() as u32).max(1);
         image::imageops::resize(
             &image,
@@ -556,9 +570,7 @@ impl Asset for WebPage {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Scaled {
     url: SharedString,
-    /// Device pixels: the width, or a square's side.
-    size: u32,
-    square: bool,
+    fit: Fit,
 }
 
 enum WebImage {}
@@ -573,7 +585,7 @@ impl Asset for WebImage {
         let load = reader.spawn(image_bytes(reader.clone(), source.url.to_string()));
         async move {
             let bytes = load.await?;
-            scaled(&bytes, source.size, source.square).map_err(SharedString::from)
+            scaled(&bytes, source.fit).map_err(SharedString::from)
         }
     }
 }
@@ -603,24 +615,46 @@ where
         .detach();
 }
 
-/// The page's image, scaled for `width` logical pixels (or a `square` of
-/// that side) on this window's display; `None` while it loads.
-fn image_source(url: SharedString, width: f32, square: bool) -> ImageSource {
-    ImageSource::Custom(Arc::new(move |window, cx| {
-        let source = Scaled {
-            url: url.clone(),
-            size: (width * window.scale_factor()).ceil() as u32,
-            square,
-        };
-        match window.use_asset::<WebImage>(&source, cx)? {
-            Ok(image) => Some(Ok(image)),
-            Err(error) => {
-                let key = format!("{url}@{}", source.size);
-                retry_later::<WebImage>(source, key, window, cx);
-                Some(Err(ImageCacheError::Asset(error)))
-            }
+/// The page's image, scaled for this window's display; `None` while it
+/// loads or after a failure.
+fn embed_image(
+    url: &str,
+    large: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let scale = window.scale_factor();
+    let fit = if large {
+        Fit::Contain(
+            (IMAGE_WIDTH * scale).ceil() as u32,
+            (IMAGE_HEIGHT * scale).ceil() as u32,
+        )
+    } else {
+        Fit::Square((THUMBNAIL * scale).ceil() as u32)
+    };
+    let source = Scaled {
+        url: SharedString::from(url.to_string()),
+        fit,
+    };
+    match window.use_asset::<WebImage>(&source, cx)? {
+        Ok(image) => Some(image),
+        Err(_) => {
+            let key = format!("{url}@{fit:?}");
+            retry_later::<WebImage>(source, key, window, cx);
+            None
         }
-    }))
+    }
+}
+
+/// Logical width and aspect ratio of a large embed image, fitted inside
+/// [`IMAGE_WIDTH`] × [`IMAGE_HEIGHT`] without upscaling.
+fn large_image_box(width: u32, height: u32) -> Option<(f32, f32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let ratio = width as f32 / height as f32;
+    let width = (width as f32).min(IMAGE_WIDTH).min(IMAGE_HEIGHT * ratio);
+    Some((width, ratio))
 }
 
 /// The host an embed names when the page names no site.
@@ -686,18 +720,14 @@ impl RenderOnce for Embed {
                     open(event.modifiers(), window, cx)
                 })
         };
-        let image = |width: f32, square: bool| {
-            page.image.clone().map(|image| {
-                img(image_source(image.into(), width, square))
-                    .rounded(px(4.))
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(|| div().into_any_element())
-            })
-        };
+        let image = page
+            .image
+            .as_deref()
+            .and_then(|url| embed_image(url, page.large, window, cx));
         let (thumbnail, large) = if page.large {
-            (None, image(IMAGE_WIDTH, false))
+            (None, image)
         } else {
-            (image(THUMBNAIL, true), None)
+            (image, None)
         };
         let text = div()
             .flex()
@@ -758,15 +788,47 @@ impl RenderOnce for Embed {
                         d.child(
                             clickable("thumbnail", &self.open)
                                 .flex_none()
-                                .child(thumbnail.size(px(THUMBNAIL))),
+                                .size(px(THUMBNAIL))
+                                .rounded(px(4.))
+                                .overflow_hidden()
+                                .child(
+                                    img(thumbnail)
+                                        .size_full()
+                                        .aspect_square()
+                                        .rounded(px(4.))
+                                        .object_fit(ObjectFit::Cover),
+                                ),
                         )
                     }),
             )
             .when_some(large, |d, image| {
+                let size = image.size(0);
+                let Some((width, ratio)) =
+                    large_image_box(size.width.0.max(0) as u32, size.height.0.max(0) as u32)
+                else {
+                    return d;
+                };
                 d.child(
                     clickable("image", &self.open)
+                        .relative()
+                        .w(px(width))
                         .max_w_full()
-                        .child(image.w(px(IMAGE_WIDTH)).max_w_full().max_h(px(300.))),
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        // Height follows width through the ratio, also when
+                        // `max-width` narrows it; sizing the wrapper avoids
+                        // Taffy's leaf `aspect_ratio` overriding `max_h` on
+                        // tall images and spilling past the card.
+                        .child(div().w_full().pt(relative(1. / ratio)))
+                        .child(
+                            img(image)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .aspect_ratio(ratio)
+                                .rounded(px(4.))
+                                .object_fit(ObjectFit::Cover),
+                        ),
                 )
             })
             .into_any_element()
@@ -894,12 +956,47 @@ mod tests {
             (size.width.0, size.height.0)
         };
         assert_eq!(
-            size(scaled(&png(1200, 600), 400, false).unwrap()),
+            size(scaled(&png(1200, 600), Fit::Contain(400, 300)).unwrap()),
             (400, 200)
         );
-        assert_eq!(size(scaled(&png(300, 200), 80, true).unwrap()), (120, 80));
-        assert_eq!(size(scaled(&png(100, 50), 400, false).unwrap()), (100, 50));
-        assert!(scaled(b"not an image", 400, false).is_err());
+        assert_eq!(
+            size(scaled(&png(1080, 1080), Fit::Contain(400, 300)).unwrap()),
+            (300, 300)
+        );
+        assert_eq!(
+            size(scaled(&png(600, 1200), Fit::Contain(400, 300)).unwrap()),
+            (150, 300)
+        );
+        assert_eq!(
+            size(scaled(&png(300, 200), Fit::Square(80)).unwrap()),
+            (120, 80)
+        );
+        assert_eq!(
+            size(scaled(&png(200, 300), Fit::Square(80)).unwrap()),
+            (80, 120)
+        );
+        assert_eq!(
+            size(scaled(&png(100, 50), Fit::Contain(400, 300)).unwrap()),
+            (100, 50)
+        );
+        assert!(scaled(b"not an image", Fit::Contain(400, 300)).is_err());
+    }
+
+    #[test]
+    fn fits_large_images_inside_embed_bounds() {
+        let fitted = |w, h| {
+            let (width, ratio) = large_image_box(w, h).unwrap();
+            (width.round() as u32, (width / ratio).round() as u32)
+        };
+        // Landscape fills the 400px width.
+        assert_eq!(fitted(1200, 600), (400, 200));
+        // Square and portrait are capped by the 300px height.
+        assert_eq!(fitted(1080, 1080), (300, 300));
+        assert_eq!(fitted(600, 1200), (150, 300));
+        // Small images are not upscaled.
+        assert_eq!(fitted(64, 64), (64, 64));
+        assert_eq!(large_image_box(0, 100), None);
+        assert_eq!(large_image_box(100, 0), None);
     }
 
     #[test]
