@@ -2,9 +2,9 @@
 
 use crate::{ActiveTheme, Icon, IconName, TypeStyled, tokens::TextRole};
 use gpui_kit::{
-    AnyElement, App, ElementId, Hsla, ImageSource, InteractiveElement, IntoElement, ParentElement,
-    Rems, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, prelude::FluentBuilder, rems, svg,
+    AnyElement, App, ElementId, Hsla, ImageSource, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Rems, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, prelude::FluentBuilder, rems, svg,
 };
 
 const SQUIRCLE: &str = "icons/custom/avatar-squircle.svg";
@@ -223,6 +223,8 @@ impl RenderOnce for Avatar {
             None => fallback.element(),
             Some(source) => img(source)
                 .size_full()
+                .aspect_square()
+                .object_fit(ObjectFit::Cover)
                 .map(|this| {
                     if squircle {
                         // Closest rounded-rect to the 0.07 squircle.

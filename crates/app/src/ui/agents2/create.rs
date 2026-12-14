@@ -463,6 +463,7 @@ impl CreateAgent {
                 match card::picture_source(&self.picture, &relay, cx) {
                     Some(source) => img(source)
                         .size_full()
+                        .aspect_square()
                         .rounded(radius::CONTAINER)
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
