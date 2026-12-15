@@ -664,6 +664,14 @@ impl Session {
         self.search_public_channel_page(query, exact).await
     }
 
+    /// Open public channels the viewer has not joined, sorted by name, as
+    /// read-only previews.
+    pub async fn list_public_channels(&self) -> Result<PublicChannels, String> {
+        let ops = self.ops();
+        self.run(async move { ops.public_channels(None, false, PUBLIC_CHANNEL_PAGE).await })
+            .await
+    }
+
     /// [`Session::search_public_channels`], saying whether the relay's
     /// page of channels was full (`searchPublic`'s `partial`).
     pub async fn search_public_channel_page(
@@ -673,7 +681,7 @@ impl Session {
     ) -> Result<PublicChannels, String> {
         let (ops, query) = (self.ops(), query.to_owned());
         self.run(async move {
-            ops.public_channels(&query, exact, PUBLIC_CHANNEL_MATCHES)
+            ops.public_channels(Some(&query), exact, PUBLIC_CHANNEL_MATCHES)
                 .await
         })
         .await
@@ -689,7 +697,7 @@ impl Session {
     ) -> Result<PublicChannels, String> {
         let (ops, query) = (self.ops(), query.to_owned());
         let limit = limit.clamp(1, 100);
-        self.run(async move { ops.public_channels(&query, exact, limit).await })
+        self.run(async move { ops.public_channels(Some(&query), exact, limit).await })
             .await
     }
 
@@ -1141,16 +1149,22 @@ impl Ops {
 
     async fn public_channels(
         &self,
-        query: &str,
+        query: Option<&str>,
         exact: bool,
         limit: usize,
     ) -> Result<PublicChannels, String> {
         // One leading `#`, after lowercasing (`replace(/^#/, "")`).
-        let lower = query.trim().to_lowercase();
-        let needle = lower.strip_prefix('#').unwrap_or(&lower).to_owned();
-        if needle.is_empty() {
-            return Ok(PublicChannels::default());
-        }
+        let needle = match query {
+            Some(query) => {
+                let lower = query.trim().to_lowercase();
+                let needle = lower.strip_prefix('#').unwrap_or(&lower).to_owned();
+                if needle.is_empty() {
+                    return Ok(PublicChannels::default());
+                }
+                Some(needle)
+            }
+            None => None,
+        };
         let ctx = self.context().await?;
         // Only once the channel list is in (`list.status`), so a channel
         // you joined never shows as one to join.
@@ -1198,16 +1212,21 @@ impl Ops {
             })
             .filter_map(|(id, event)| {
                 let name = metadata_name(event)?;
-                let lower = name.to_lowercase();
-                let matches = if exact {
-                    lower == needle
-                } else {
-                    lower.contains(&needle)
-                };
-                matches.then(|| {
-                    let rank = search::match_rank(&name, &needle).unwrap_or(3);
-                    (rank, name, id.to_owned())
-                })
+                match &needle {
+                    Some(needle) => {
+                        let lower = name.to_lowercase();
+                        let matches = if exact {
+                            lower == *needle
+                        } else {
+                            lower.contains(needle.as_str())
+                        };
+                        matches.then(|| {
+                            let rank = search::match_rank(&name, needle).unwrap_or(3);
+                            (rank, name, id.to_owned())
+                        })
+                    }
+                    None => Some((0, name, id.to_owned())),
+                }
             })
             .collect();
         // Rank, then name and id as `localeCompare` orders them.
@@ -1219,12 +1238,15 @@ impl Ops {
         });
         candidates.truncate(limit);
         let ids: Vec<String> = candidates.into_iter().map(|(_, _, id)| id).collect();
-        let mut channels: Vec<ChannelSummary> = self
-            .resolve(&ctx, ids.clone())
-            .await?
-            .into_iter()
-            .filter(|c| c.read_only && !c.archived && !c.cached)
-            .collect();
+        let mut channels: Vec<ChannelSummary> = Vec::new();
+        for chunk in ids.chunks(crate::discovery::RESOLVE_LIMIT) {
+            channels.extend(
+                self.resolve(&ctx, chunk.to_vec())
+                    .await?
+                    .into_iter()
+                    .filter(|c| c.read_only && !c.archived && !c.cached),
+            );
+        }
         // Best match first, as ranked above.
         channels.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
         Ok(PublicChannels { channels, partial })

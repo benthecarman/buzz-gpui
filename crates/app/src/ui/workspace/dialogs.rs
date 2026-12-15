@@ -3,6 +3,7 @@
 
 use super::Workspace;
 use crate::ui::add_community::AddCommunity;
+use crate::ui::browse_channels::BrowseChannelsDialog;
 use crate::ui::modal::{Dismissed, OpenChannel, OpenConversation};
 use crate::ui::navigation::{ChannelRoute, Place, Target};
 use crate::ui::new_channel::NewChannelDialog;
@@ -10,7 +11,7 @@ use crate::ui::new_message::{NewMessagePage, OnStarted};
 use crate::ui::onboarding::Step;
 use crate::ui::overlay::{self, Dismiss};
 use crate::ui::pages::Page;
-use crate::ui::search::{OpenPage, SearchDialog};
+use crate::ui::search::{OpenPage, SearchActions, SearchDialog};
 use crate::ui::sidebar;
 use buzz_relay_client::{ChannelSummary, EventId};
 use gpui_kit::*;
@@ -127,9 +128,62 @@ impl Workspace {
                 page => this.select_page(page, window, cx),
             });
         });
-        let dialog =
-            cx.new(|cx| SearchDialog::new(community, current, scope, on_open, on_page, window, cx));
+        let weak_browse = cx.entity().downgrade();
+        let on_browse_channels = community.is_some().then(|| {
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = weak_browse
+                    .update(cx, |this, cx| this.open_browse_channels(window, cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let dialog = cx.new(|cx| {
+            SearchDialog::new(
+                community,
+                current,
+                scope,
+                SearchActions {
+                    on_open,
+                    on_page,
+                    on_browse_channels,
+                },
+                window,
+                cx,
+            )
+        });
         self.show(dialog, true, cx);
+    }
+
+    pub(super) fn open_browse_channels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(community) = self.community.clone() else {
+            return;
+        };
+        let on_open = Self::opener(cx);
+        let weak_open = cx.entity().downgrade();
+        let on_open_conversation: OpenConversation = Rc::new(move |id, window, cx| {
+            let _ = weak_open.update(cx, |this, cx| this.open_conversation(id, window, cx));
+        });
+        let can_create = community
+            .read(cx)
+            .snapshot
+            .relay
+            .as_ref()
+            .is_some_and(|relay| relay.supports_channel_creation);
+        let weak_create = cx.entity().downgrade();
+        let on_create = can_create.then(|| {
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = weak_create.update(cx, |this, cx| this.open_new_channel(window, cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let dialog = cx.new(|cx| {
+            BrowseChannelsDialog::new(
+                community,
+                on_open,
+                on_open_conversation,
+                on_create,
+                window,
+                cx,
+            )
+        });
+        self.show(dialog, false, cx);
     }
 
     pub(super) fn open_new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {

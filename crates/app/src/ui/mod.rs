@@ -8,6 +8,7 @@ pub(crate) mod agents;
 pub mod agents2;
 pub(crate) mod archives;
 mod audience_address;
+mod browse_channels;
 mod canvas;
 mod channel;
 mod channel_activity;

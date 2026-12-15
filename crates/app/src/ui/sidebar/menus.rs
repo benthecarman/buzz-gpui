@@ -140,6 +140,7 @@ impl ChannelSidebar {
         &mut self,
         section: &SidebarSection<'_>,
         snapshot: &SessionSnapshot,
+        props: &SidebarProps,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = section.key.clone();
@@ -160,6 +161,25 @@ impl ChannelSidebar {
             })
         };
         let mut menu = Menu::new();
+        if key == "channels" {
+            let browse = props.on_browse_channels.clone();
+            menu = menu
+                .child(
+                    div()
+                        .id("browse-channels-trigger")
+                        .on_hover(set_sort_open(false, cx))
+                        .child(
+                            MenuItem::new("browse-channels-menu", "Browse channels")
+                                .icon(IconName::MagnifyingGlass)
+                                .icon_size(14.)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.section_menu = None;
+                                    browse(window, cx);
+                                })),
+                        ),
+                )
+                .child(MenuSeparator::new());
+        }
         if sidebar.sort_writable() {
             menu = menu.child(
                 div()

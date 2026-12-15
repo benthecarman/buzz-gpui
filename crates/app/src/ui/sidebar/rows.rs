@@ -12,7 +12,7 @@ use buzz_relay_client::sidebar_store::Destination;
 use buzz_relay_client::{ChannelSummary, ChannelType, PresenceState, SessionSnapshot};
 use buzz_ui::{
     ActiveTheme, Avatar, AvatarShape, AvatarSize, Icon, IconButton, IconButtonSize, IconName,
-    Presence, Surface, Tooltip, TypeStyled, tokens::radius, tokens::shadow,
+    NavigationItem, Presence, Surface, Tooltip, TypeStyled, tokens::radius, tokens::shadow,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -312,7 +312,7 @@ impl ChannelSidebar {
                         cx.notify();
                     });
                 });
-                let content = self.section_menu_content(section, snapshot, cx);
+                let content = self.section_menu_content(section, snapshot, props, cx);
                 this.child(overlay::dropdown(window, Align::End, content, dismiss))
             });
         let mut actions = div()
@@ -360,7 +360,7 @@ impl ChannelSidebar {
         }
 
         let own = own_agents(cx);
-        let rows: Vec<AnyElement> = if open {
+        let mut rows: Vec<AnyElement> = if open {
             section
                 .rows
                 .iter()
@@ -376,6 +376,17 @@ impl ChannelSidebar {
         } else {
             Vec::new()
         };
+        if open && key == "channels" {
+            let browse = props.on_browse_channels.clone();
+            rows.push(
+                NavigationItem::new("browse-channels", "Browse channels")
+                    .sidebar()
+                    .icon(IconName::MagnifyingGlass)
+                    .icon_stroke(2.5)
+                    .on_click(move |_, window, cx| browse(window, cx))
+                    .into_any_element(),
+            );
+        }
         let drop_key = key.clone();
         let over_key = key.clone();
         let over = c.affordance_navigation_quiet;

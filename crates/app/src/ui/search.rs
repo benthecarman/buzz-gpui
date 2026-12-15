@@ -46,6 +46,15 @@ const SCOPED_PLACEHOLDER: &str = "Search messages…";
 
 /// Shows a page of the app.
 pub type OpenPage = Rc<dyn Fn(Page, &mut Window, &mut App)>;
+/// Opens the Browse channels dialog.
+pub type OpenBrowseChannels = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Destination handlers for [`SearchDialog`].
+pub struct SearchActions {
+    pub on_open: OpenChannel,
+    pub on_page: OpenPage,
+    pub on_browse_channels: Option<OpenBrowseChannels>,
+}
 
 /// A page search offers.
 struct PageEntry {
@@ -102,6 +111,7 @@ enum Action {
         display: String,
     },
     Page(Page),
+    BrowseChannels,
 }
 
 /// The author picked from the `from:` picker.
@@ -273,6 +283,7 @@ pub struct SearchDialog {
     groups: RefCell<Option<(Vec<Group>, Vec<Status>)>>,
     on_open: OpenChannel,
     on_page: OpenPage,
+    on_browse_channels: Option<OpenBrowseChannels>,
     /// Where focus was before the palette opened.
     return_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
@@ -286,8 +297,7 @@ impl SearchDialog {
         community: Option<Entity<Community>>,
         current: Option<ChannelSummary>,
         scope: Option<ChannelSummary>,
-        on_open: OpenChannel,
-        on_page: OpenPage,
+        actions: SearchActions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -334,8 +344,9 @@ impl SearchDialog {
             operator: Lookup::default(),
             people: Lookup::default(),
             groups: RefCell::default(),
-            on_open,
-            on_page,
+            on_open: actions.on_open,
+            on_page: actions.on_page,
+            on_browse_channels: actions.on_browse_channels,
             return_focus,
             _subscriptions: subscriptions,
         };
@@ -655,6 +666,14 @@ impl SearchDialog {
             Action::Page(page) => {
                 (self.on_page)(page, window, cx);
                 self.close(window, cx);
+            }
+            Action::BrowseChannels => {
+                if let Some(open) = self.on_browse_channels.clone() {
+                    cx.emit(Dismissed);
+                    open(window, cx);
+                } else {
+                    self.close(window, cx);
+                }
             }
         }
     }
@@ -1199,9 +1218,24 @@ impl SearchDialog {
                     "No recent activity yet.".into()
                 }),
             });
+            let mut actions: Vec<Entry> = pages.into_iter().map(|p| page_entry(p, true)).collect();
+            if self.on_browse_channels.is_some() {
+                actions.insert(
+                    0,
+                    Entry {
+                        key: "action:browse-channels".into(),
+                        leading: EntryLeading::Icon(IconName::MagnifyingGlass),
+                        label: "Browse channels".into(),
+                        positions: Vec::new(),
+                        detail: Some("Find and join public channels".into()),
+                        action: Action::BrowseChannels,
+                        remember: false,
+                    },
+                );
+            }
             groups.push(Group {
                 label: "Actions",
-                entries: pages.into_iter().map(|p| page_entry(p, true)).collect(),
+                entries: actions,
                 empty: None,
             });
             return (groups, status);
@@ -1249,10 +1283,33 @@ impl SearchDialog {
             .map(|p| (rank_of(p.label, p.page.key(), false), p))
             .collect();
         ranked_pages.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let browse_action = self.on_browse_channels.is_some().then(|| {
+            let trimmed = query.trim().to_lowercase();
+            let found = match_name("Browse channels", &trimmed);
+            let join_match = !trimmed.is_empty() && "join channel".contains(&trimmed);
+            (found.is_some() || join_match).then(|| {
+                let positions = found.as_ref().map(|m| m.positions.clone()).unwrap_or_default();
+                let rank = found.map_or(3.0, |m| f64::from(m.rank));
+                (
+                    rank,
+                    Entry {
+                        key: "action:browse-channels".into(),
+                        leading: EntryLeading::Icon(IconName::MagnifyingGlass),
+                        label: "Browse channels".into(),
+                        positions,
+                        detail: Some("Find and join public channels".into()),
+                        action: Action::BrowseChannels,
+                        remember: false,
+                    },
+                )
+            })
+        }).flatten();
         let best = |ranks: Vec<f64>| ranks.into_iter().fold(f64::INFINITY, f64::min);
-        let any_named =
-            !matching.is_empty() || !channel_results.is_empty() || !ranked_pages.is_empty();
-        let mut named = [
+        let any_named = !matching.is_empty()
+            || !channel_results.is_empty()
+            || !ranked_pages.is_empty()
+            || browse_action.is_some();
+        let mut named = vec![
             (
                 best(channel_results.iter().map(|c| channel_rank(c)).collect()),
                 Group {
@@ -1281,6 +1338,16 @@ impl SearchDialog {
                 },
             ),
         ];
+        if let Some((rank, entry)) = browse_action {
+            named.push((
+                rank,
+                Group {
+                    label: "Actions",
+                    entries: vec![entry],
+                    empty: None,
+                },
+            ));
+        }
         // The group with the best match leads, so Enter opens it.
         named.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut groups: Vec<Group> = named.into_iter().map(|(_, g)| g).collect();

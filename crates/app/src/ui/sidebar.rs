@@ -43,6 +43,7 @@ pub struct SidebarProps {
     /// Section "+" actions (§3.5). Channel creation is `None` when the relay
     /// does not support it.
     pub on_create_channel: Option<ActionHandler>,
+    pub on_browse_channels: ActionHandler,
     pub on_new_message: ActionHandler,
     /// The viewer left, hid or deleted a channel from its row menu.
     pub on_channel_removed: ChannelIdHandler,

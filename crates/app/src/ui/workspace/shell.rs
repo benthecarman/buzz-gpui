@@ -403,7 +403,7 @@ impl Workspace {
         };
         let weak = cx.entity().downgrade();
         let weak_page = weak.clone();
-        let (weak_create, weak_message) = (weak.clone(), weak.clone());
+        let (weak_create, weak_browse, weak_message) = (weak.clone(), weak.clone(), weak.clone());
         let weak_removed = weak.clone();
         let can_create = community
             .read(cx)
@@ -442,6 +442,10 @@ impl Workspace {
                         let _ =
                             weak_create.update(cx, |this, cx| this.open_new_channel(window, cx));
                     }) as sidebar::ActionHandler
+                }),
+                on_browse_channels: Arc::new(move |window, cx| {
+                    let _ = weak_browse
+                        .update(cx, |this, cx| this.open_browse_channels(window, cx));
                 }),
                 on_new_message: Arc::new(move |window, cx| {
                     let _ = weak_message.update(cx, |this, cx| this.open_new_message(window, cx));

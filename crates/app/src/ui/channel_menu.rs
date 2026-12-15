@@ -748,7 +748,7 @@ impl Render for JoinNotice {
 }
 
 /// The join's failure as `ChannelJoinNotice` words it.
-fn join_error(error: ActionError) -> String {
+pub(super) fn join_error(error: ActionError) -> String {
     match error {
         ActionError::Unconfirmed(_) => {
             "Join may have taken effect, but it is not confirmed yet. Try again to check.".into()
